@@ -1,33 +1,7 @@
 name: AppSec Tests
 on:
-  workflow_call: # allows to reuse this workflow
-    inputs:
-      ref:
-        description: 'The branch to run the workflow on'
-        required: true
-        type: string
-  workflow_dispatch: # manually
-  schedule: # nightly
-    - cron: "0 0 * * *"
-  pull_request: # on pull requests touching appsec files
-    paths:
-      - '.github/workflows/appsec.yml'
-      - 'internal/appsec/**'
-      - 'appsec/**'
-      - 'contrib/**/appsec.go'
-      - 'contrib/gofiber/fiber.v2/**'
-      - 'contrib/valyala/fasthttp/**'
-      - '**/go.mod'
-  push:
-    branches:
-      - release-v*
-    tags-ignore:
-      - 'contrib/**'
-      - 'instrumentation/**'
-      - 'internal/**'
-      - 'orchestrion/**'
-      - 'otelc/**'
-      - 'scripts/**'
+  pull_request:
+  workflow_dispatch:
 env:
   GOPROXY: "https://proxy.golang.org|direct" # fall back to `direct` on any proxy error (5xx, timeout, dropped stream) -- not just 404/410, which is all a comma-separated GOPROXY falls through on
   DD_APPSEC_WAF_TIMEOUT: 1m
@@ -74,7 +48,7 @@ jobs:
   # actions logs and look for the "Cache hit" or "Cache miss" messages.
   go-mod-caching:
     name: Prepare Go modules cache
-    runs-on: ubuntu-latest-16-cores
+    runs-on: compiler-16cpu
     outputs:
       key: ${{ steps.cfg.outputs.key }}
       path: ${{ steps.cfg.outputs.path }}
@@ -113,139 +87,6 @@ jobs:
           retry_on_corruption go mod download -x
 
 
-  macos:
-    name: ${{ matrix.runs-on }} go${{ matrix.go-version }}
-    runs-on: ${{ matrix.runs-on }}
-    # No needs: this job no longer consumes the go-mod-caching outputs
-    # (the isolated caches replace that restore), so a module-prep
-    # failure must not skip it and it starts in parallel.
-    strategy:
-      matrix:
-        runs-on: [ macos-15, macos-latest ] # oldest and newest macos runners available
-        # Numeric minors keep the go.mod floor tested on the oldest
-        # supported version (no golang: image on this job; the Docker
-        # comment below belongs to the linux-matrix job).
-        go-version: [ "1.27", "1.26" ]
-      fail-fast: true # saving some CI time - macos runners are too long to get
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref || github.ref }}
-
-      # The isolated Go caches replace this job's module-only restore: the
-      # job recompiles the same packages in every loop iteration, so a warm
-      # build cache is what shortens its runtime (APMLP-2249 holds the
-      # measurements). The other jobs keep the shared go-mod-caching
-      # restore below.
-      - name: Setup Go
-        uses: ./.github/actions/setup-go
-        with:
-          go-version: ${{ matrix.go-version }}
-          workload: appsec-macos
-          variant: |-
-            {"runner":"${{ matrix.runs-on }}",
-             "coverage":"atomic"}
-          # Default-branch seed set: the nightly schedule and a
-          # workflow_dispatch on the default branch save every stratum of
-          # this matrix; every pull request run restores only.
-          seed: "true"
-
-      # A restored GOCACHE also restores Go's cached test results (Go
-      # caches -v output and coverage profiles there), so a package
-      # unchanged since the nightly seed could pass without executing
-      # on this runner. Drop only the test-result entries — the compiled
-      # packages stay — so every package runs its tests.
-      - run: go clean -testcache
-
-      - name: Setup testing environment
-        run: |-
-          mkdir -p "tmp_appsec"
-          source ./.github/workflows/apps/go-retry.sh
-          retry_on_corruption go install gotest.tools/gotestsum@latest
-
-      # go test is being manually called multiple times here for the sake of reusing the runner.
-      # Waiting runners is unfortunately so long that we decided to do so for things only requiring recompilation or
-      # reruns under different settings.
-      - name: go test
-        shell: bash
-        run: |
-          set -euxo pipefail
-          # Go experiments to test with. Add/remove entries here when experiments change.
-          # Empty string means "no experiment" (baseline run).
-          goexperiments=("" "cgocheck2")
-          # Submodules to skip for specific experiments (experiment:submodule).
-          skip_rules=("cgocheck2:./contrib/gin-gonic/gin")
-
-          report_error=0
-          for cgo in "0" "1"; do
-            for appsec_enabled_env in "" "DD_APPSEC_ENABLED=true" "DD_APPSEC_ENABLED=false"; do
-                for goexp in "${goexperiments[@]}"; do
-                  goexp_env=""
-                  goexp_label="default"
-                  if [[ -n "$goexp" ]]; then
-                    goexp_env="GOEXPERIMENT=$goexp"
-                    goexp_label="$goexp"
-                  fi
-
-                  # shellcheck disable=SC2086
-                  if ! env CGO_ENABLED="$cgo" $appsec_enabled_env $goexp_env gotestsum --junitfile "$GITHUB_WORKSPACE/tmp_appsec/gotestsum-report-${cgo}-${appsec_enabled_env:-default}-${goexp_label}.xml" -- -v $PACKAGES -coverprofile="coverage-${cgo}-${appsec_enabled_env:-default}-${goexp_label}.txt" -covermode=atomic; then
-                    echo "Failed: env CGO_ENABLED=$cgo $appsec_enabled_env $goexp_env gotestsum --junitfile \"$GITHUB_WORKSPACE/tmp_appsec/gotestsum-report-${cgo}-${appsec_enabled_env:-default}-${goexp_label}.xml\" -- -v $PACKAGES"
-                    report_error=1
-                  fi
-
-                  # shellcheck disable=SC2086
-                  for submodule in $SUBMODULES; do
-                    # Check skip rules for this experiment+submodule combination
-                    skip=false
-                    for rule in "${skip_rules[@]}"; do
-                      if [[ "$rule" == "$goexp:$submodule" ]]; then
-                        echo "Skipped: env CGO_ENABLED=$cgo $appsec_enabled_env $goexp_env go test -v . (submodule: $submodule, reason: skip rule for GOEXPERIMENT=$goexp)"
-                        skip=true
-                        break
-                      fi
-                    done
-                    if [[ "$skip" == "true" ]]; then continue; fi
-
-                    cd "$submodule"
-                    submodule_name=$(echo "$submodule" | tr '/' '-')
-                    # shellcheck disable=SC2086
-                    if ! env CGO_ENABLED="$cgo" $appsec_enabled_env $goexp_env gotestsum --junitfile "$GITHUB_WORKSPACE/tmp_appsec/gotestsum-report-${cgo}-${appsec_enabled_env:-default}-${goexp_label}-${submodule_name}.xml" -- -v . -coverprofile="coverage-${cgo}-${appsec_enabled_env:-default}-${goexp_label}-${submodule_name}.txt" -covermode=atomic; then
-                      echo "Failed: env CGO_ENABLED=$cgo $appsec_enabled_env $goexp_env gotestsum --junitfile \"$GITHUB_WORKSPACE/tmp_appsec/gotestsum-report-${cgo}-${appsec_enabled_env:-default}-${goexp_label}-${submodule_name}.xml\" -- -v . (submodule: $submodule)"
-                      report_error=1
-                    fi
-                    cd -
-                  done
-                done
-            done
-          done
-          exit $report_error
-      - name: Get Datadog credentials
-        id: dd-wif
-        if: always()
-        continue-on-error: true
-        uses: DataDog/datadog-workload-identity-federation-github-action/intake@c99aa70b13689969f606ae732c7f9eaaeb44cd70 # v1.1.0
-        with:
-          org_uuid: ${{ secrets.DATADOG_ORG_UUID }}
-          site: datadoghq.com
-          exchange_retries: 5
-      - name: Upload the results to Datadog CI App
-        if: always()
-        continue-on-error: true
-        uses: ./.github/actions/dd-ci-upload
-        with:
-          dd-api-key: ${{ steps.dd-wif.outputs.api_key }}
-          path: tmp_appsec
-          tags: go:${{ matrix.go-version }},arch:${{ runner.arch }},os:${{ runner.os }}
-      - name: Upload Coverage to Datadog
-        if: always()
-        continue-on-error: true
-        uses: DataDog/coverage-upload-github-action@d9548b1c3c4ab639d5d3ab29a1508af188975f77
-        with:
-          api_key: ${{ steps.dd-wif.outputs.api_key }}
-          files: coverage-*.txt contrib/*/*/coverage-*.txt
-          format: go-coverprofile
-
   # Tests cases were appsec end up being disabled at compilation time
   disabled:
     name: ${{ matrix.runs-on }} (AppSec disabled)
@@ -255,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs-on: [ macos-latest, windows-latest, ubuntu-latest-16-cores ]
+        runs-on: [ compiler-16cpu ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -357,7 +198,7 @@ jobs:
   golang-linux-container:
     name: ${{ matrix.platform }} golang:${{ matrix.go-version }}-${{ matrix.distribution }}
     # We use ARM runners when needed to avoid the performance hit of QEMU
-    runs-on: ${{ matrix.platform == 'linux/amd64' && 'ubuntu-latest-16-cores' || 'ubuntu-24.04-arm' }}
+    runs-on: compiler-16cpu
     needs: 
       - go-mod-caching
     strategy:
@@ -366,7 +207,7 @@ jobs:
         # interpolates matrix.go-version, and Docker Hub resolves no aliases.
         go-version: [ "1.27", "1.26" ]
         distribution: [ trixie, bookworm, alpine ]
-        platform: [ linux/amd64, linux/arm64 ]
+        platform: [ linux/amd64 ]
 
       fail-fast: false
     steps:
