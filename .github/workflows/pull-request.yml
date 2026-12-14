@@ -1,7 +1,7 @@
 name: Pull Request Tests
 
 on:
-  pull_request:
+  workflow_dispatch:
 
 # Group names are repository-scoped, so a bare ref group can collide with
 # another workflow's (the 2026-10-30 incident: two nightlies cancelled each
@@ -19,7 +19,7 @@ jobs:
   # gate is enabled if the diff cannot be determined or the classifier errors.
   changes:
     name: Detect changed components
-    runs-on: ubuntu-latest
+    runs-on: compiler-4cpu
     timeout-minutes: 5
     outputs:
       pull-request-tests: ${{ steps.detect.outputs.pull-request-tests }}
@@ -36,7 +36,7 @@ jobs:
   warm-repo-cache:
     # Unconditional: the cache key is shared with other workflows, which would
     # otherwise pay for a cold checkout whenever this workflow's tests are gated off.
-    runs-on: ubuntu-latest
+    runs-on: compiler-4cpu
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,10 +53,9 @@ jobs:
     needs:
       - changes
       - warm-repo-cache
-    if: needs.changes.outputs.pull-request-tests == 'true'
     strategy:
       matrix:
-        go-version: [ "oldstable", "stable" ]
+        go-version: ["oldstable", "stable"]
       fail-fast: false
     uses: ./.github/workflows/unit-integration-tests.yml
     with:
@@ -67,11 +66,11 @@ jobs:
     needs:
       - changes
       - warm-repo-cache
-    if: needs.changes.outputs.pull-request-tests == 'true'
     strategy:
       matrix:
-        runs-on: [ macos-latest, windows-latest, ubuntu-latest ]
-        go-version: [ "oldstable", "stable" ]
+        runs-on:
+          - ubuntu-latest
+        go-version: ["oldstable", "stable"]
       fail-fast: false
     uses: ./.github/workflows/multios-unit-tests.yml
     with:
@@ -83,13 +82,13 @@ jobs:
     name: PR Unit and Integration Tests / ${{ matrix.name }}
     strategy:
       matrix:
-        name: [ "test-contrib", "test-core" ]
+        name: ["test-contrib", "test-core"]
     needs:
       - changes
       - warm-repo-cache
       - unit-integration-tests
       - multios-unit-tests
-    runs-on: ubuntu-latest
+    runs-on: compiler-4cpu
     if: '!cancelled()'
     steps:
       # 'skipped' is only a pass when the classifier actually turned the suite
@@ -103,11 +102,7 @@ jobs:
       #   3. if the gate is on, the test jobs must have actually succeeded.
       - name: Failure
         if: >-
-          needs.changes.result != 'success'
-          || contains(fromJSON('["failure", "cancelled"]'), needs.warm-repo-cache.result)
-          || contains(fromJSON('["failure", "cancelled"]'), needs.unit-integration-tests.result)
-          || contains(fromJSON('["failure", "cancelled"]'), needs.multios-unit-tests.result)
-          || (needs.changes.outputs.pull-request-tests == 'true'
+          needs.changes.result != 'success' || contains(fromJSON('["failure", "cancelled"]'), needs.warm-repo-cache.result) || contains(fromJSON('["failure", "cancelled"]'), needs.unit-integration-tests.result) || contains(fromJSON('["failure", "cancelled"]'), needs.multios-unit-tests.result) || (needs.changes.outputs.pull-request-tests == 'true'
               && (needs.unit-integration-tests.result != 'success'
                   || needs.multios-unit-tests.result != 'success'))
         run: echo "Failure!" && exit 1

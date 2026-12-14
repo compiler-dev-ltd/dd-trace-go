@@ -58,7 +58,7 @@ permissions:
 
 jobs:
   set-up:
-    runs-on: ubuntu-latest
+    runs-on: compiler-4cpu
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       has-contribs: ${{ steps.matrix.outputs.has-contribs }}
@@ -103,11 +103,7 @@ jobs:
     needs: set-up
     if: needs.set-up.outputs.has-contribs == 'true'
     name: test-contrib-matrix (${{ matrix.chunk.shard }})
-    runs-on:
-      group: "APM Larger Runners"
-    # Without this the job inherits GitHub's 360-minute default, so a hang (for
-    # example in docker compose up) burns six hours of a larger runner and holds
-    # the merge queue. A healthy chunk takes under 22 minutes (p99 about 12).
+    runs-on: compiler-8cpu
     timeout-minutes: 45
     env:
       INTEGRATION: true
@@ -284,7 +280,7 @@ jobs:
     needs:
       - set-up
       - test-contrib-matrix
-    runs-on: ubuntu-latest
+    runs-on: compiler-4cpu
     if: '!cancelled()'
     continue-on-error: true
     steps:
@@ -342,22 +338,14 @@ jobs:
       # would report a green contrib gate having tested nothing.
       - name: Failure
         if: >-
-          needs.set-up.result != 'success'
-          || contains(fromJSON('["failure", "cancelled"]'), needs.test-contrib-matrix.result)
-          || (needs.set-up.outputs.has-contribs == 'true'
+          needs.set-up.result != 'success' || contains(fromJSON('["failure", "cancelled"]'), needs.test-contrib-matrix.result) || (needs.set-up.outputs.has-contribs == 'true'
               && needs.test-contrib-matrix.result != 'success')
         run: echo "Failure!" && exit 1
       - name: Success
         run: echo "Success!"
 
   test-core:
-    runs-on:
-      group: "APM Larger Runners"
-    # Without this the job inherits GitHub's 360-minute default, so a hang burns
-    # six hours of a larger runner. A healthy run is well under 20 minutes.
-    # The cap rises only when test-timeout is set (dynamic-analysis lanes),
-    # where healthy runs are 8-13m but a degraded runner absorbs the raised
-    # per-binary budget (30m) before finishing.
+    runs-on: compiler-8cpu
     timeout-minutes: ${{ inputs.test-timeout != '' && 75 || 45 }}
     env:
       INTEGRATION: true
@@ -521,8 +509,7 @@ jobs:
   # continue-on-error here, so the deterministic memfd assertion can actually
   # fail CI.
   test-telemetry-errors-e2e:
-    runs-on:
-      group: "APM Larger Runners"
+    runs-on: compiler-8cpu
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

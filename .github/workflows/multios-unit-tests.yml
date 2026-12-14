@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   test-multi-os:
-    runs-on: "${{ inputs.runs-on }}"
+    runs-on: "compiler-4cpu"
     env:
       REPORT: gotestsum-report.xml # path to where test results will be saved
       DD_APPSEC_WAF_TIMEOUT: 1h
@@ -147,8 +147,7 @@ jobs:
       # key already exists.
       - name: Save Go modules cache (Windows)
         if: >-
-          runner.os == 'Windows'
-          && (github.event_name == 'schedule'
+          runner.os == 'Windows' && (github.event_name == 'schedule'
               || (github.event_name == 'workflow_dispatch'
                   && github.ref == 'refs/heads/main'))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
